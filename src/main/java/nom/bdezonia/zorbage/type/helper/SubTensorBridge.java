@@ -59,10 +59,20 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 		this.rangingOffsets = new long[rangingDims.length];
 		setDims(rangingDims, rangingOffsets, fixedDimValues);
 	}
+
+	private int findRangingIndex(int[] rangingDims, int dim) {
+		for (int i = 0; i < rangingDims.length; i++) {
+			if (rangingDims[i] == dim)
+				return i;
+		}
+		return -1;
+	}
 	
 	// checks subdims fit inside given tensor
 
 	private void checkDims(int[] rangingDims, long[] rangingOffsets, long[] fixedDimValues) {
+		if (rangingDims.length != this.rangingDims.length)
+			throw new IllegalArgumentException("subtensor rank cannot be changed");
 		if (rangingDims.length != rangingOffsets.length)
 			throw new IllegalArgumentException("ranging parameters do not match in length");
 		if (rangingDims.length + fixedDimValues.length != tensor.rank())
@@ -74,10 +84,16 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 				if (rangingDims[i] == rangingDims[j])
 					throw new IllegalArgumentException("subtensor repeats a ranging dimension of the parent tensor");
 			}
+			if (rangingOffsets[i] < 0 || rangingOffsets[i] >= tensor.axisSize(rangingDims[i]))
+				throw new IllegalArgumentException("rangingOffset["+i+"] is out of parent tensor's bounds");
 		}
-		for (int i = 0; i < fixedDimValues.length; i++) {
-			if (fixedDimValues[i] < 0 || fixedDimValues[i] >= tensor.axisSize(i))
-				throw new IllegalArgumentException("fixedDim["+i+"] is out of parent tensor's bounds");
+		int fIdx = 0;
+		for (int d = 0; d < tensor.rank(); d++) {
+			if (findRangingIndex(rangingDims, d) < 0) {
+				if (fixedDimValues[fIdx] < 0 || fixedDimValues[fIdx] >= tensor.axisSize(d))
+					throw new IllegalArgumentException("fixedDim["+fIdx+"] is out of parent tensor's bounds");
+				fIdx++;
+			}
 		}
 	}
 	
@@ -88,20 +104,15 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 			this.rangingOffsets[i] = rangingOffsets[i];
 		}
 		int fIdx = 0;
-		int found = 0;
-		for (int i = 0; i < rangingDims.length; i++) {
-			int v = rangingDims[i];
-			while (fIdx < v) {
-				index.set(fIdx, fixedDimValues[found]);
-				found++;
+		for (int d = 0; d < tensor.rank(); d++) {
+			int rIdx = findRangingIndex(rangingDims, d);
+			if (rIdx >= 0) {
+				index.set(d, rangingOffsets[rIdx]);
+			}
+			else {
+				index.set(d, fixedDimValues[fIdx]);
 				fIdx++;
 			}
-			index.set(fIdx, rangingOffsets[i]);
-			fIdx++;
-		}
-		for (int i = fIdx; i < tensor.rank(); i++) {
-			index.set(i, fixedDimValues[found]);
-			found++;
 		}
 	}
 	
@@ -111,7 +122,7 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 			throw new IllegalArgumentException("negative dimension exception");
 		if (d >= rangingDims.length)
 			throw new IllegalArgumentException("dimension out of bounds exception");
-		return tensor.dimension(d);
+		return axisSize(d);
 	}
 
 	@Override
@@ -121,23 +132,12 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 
 	@Override
 	public boolean alloc(long[] dims) {
-		if (dimsCompatible(dims))
-			return false;
-		throw new IllegalArgumentException("read only wrapper does not allow reallocation of data");
+		return alloc(dims, null);
 	}
 
 	@Override
 	public void init(long[] dims) {
-		if (dimsCompatible(dims)) {
-			IntegerIndex idx = new IntegerIndex(dims.length);
-			SamplingIterator<IntegerIndex> iter = GridIterator.compute(dims);
-			while (iter.hasNext()) {
-				iter.next(idx);
-				setV(idx, zero);
-			}
-		}
-		else
-			throw new IllegalArgumentException("read only wrapper does not allow reallocation of data");
+		init(dims, null);
 	}
 
 	@Override
@@ -145,7 +145,10 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 		if (index.numDimensions() != rangingDims.length)
 			throw new IllegalArgumentException("mismatched dims exception");
 		for (int i = 0; i < rangingDims.length; i++) {
-			this.index.set(rangingDims[i], index.get(i) + rangingOffsets[i]);
+			long v = index.get(i);
+			if (v < 0 || v >= axisSize(i))
+				throw new IllegalArgumentException("out of bounds read");
+			this.index.set(rangingDims[i], v + rangingOffsets[i]);
 		}
 		if (oob())
 			throw new IllegalArgumentException("out of bounds read");
@@ -158,7 +161,10 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 		if (index.numDimensions() != rangingDims.length)
 			throw new IllegalArgumentException("mismatched dims exception");
 		for (int i = 0; i < rangingDims.length; i++) {
-			this.index.set(rangingDims[i], index.get(i) + rangingOffsets[i]);
+			long v = index.get(i);
+			if (v < 0 || v >= axisSize(i))
+				throw new IllegalArgumentException("out of bounds write");
+			this.index.set(rangingDims[i], v + rangingOffsets[i]);
 		}
 		if (oob())
 			throw new IllegalArgumentException("out of bounds write");
@@ -212,7 +218,7 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 		if (newDims.length != rangingDims.length)
 			return false;
 		for (int i = 0; i < rangingDims.length; i++) {
-			if (newDims[i] != rangingDims.length)
+			if (newDims[i] != axisSize(i))
 				return false;
 		}
 		return true;
@@ -238,6 +244,8 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 
 	@Override
 	public IndexType indexType(int index) {
+		if (index < 0 || index >= rangingDims.length)
+			throw new IllegalArgumentException("index of tensor component is outside bounds");
 		
 		int actualIndex = rangingDims[index];
 		
@@ -246,6 +254,8 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 
 	@Override
 	public void indexTypes(IndexType[] types) {
+		if (types.length != rank())
+			throw new IllegalArgumentException("mismatched index types array length");
 
 		for (int i = 0; i < types.length; i++) {
 			types[i] = indexType(i);
@@ -254,6 +264,10 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 
 	@Override
 	public long axisSize(int axisNum) {
+		if (axisNum < 0)
+			throw new IllegalArgumentException("negative dimension exception");
+		if (axisNum >= rangingDims.length)
+			throw new IllegalArgumentException("dimension out of bounds exception");
 		
 		int actualIndex = rangingDims[axisNum];
 		
@@ -262,6 +276,8 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 
 	@Override
 	public void shape(long[] sizes) {
+		if (sizes.length != rank())
+			throw new IllegalArgumentException("axis count mismatch in shape() method");
 		
 		for (int i = 0; i < sizes.length; i++) {
 			sizes[i] = axisSize(i);
@@ -273,15 +289,15 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 		
 		if (indexTypes != null && dims.length != indexTypes.length)
 			throw new IllegalArgumentException("subtensor bridge alloc() given mismatched input sizes");
-		
-		for (int i = 0; i < dims.length; i++) {
 
-			if (indexTypes != null)
+		if (!dimsCompatible(dims))
+			throw new IllegalArgumentException("read only wrapper does not allow reallocation of data");
+
+		if (indexTypes != null) {
+			for (int i = 0; i < dims.length; i++) {
 				if (indexTypes[i] != indexType(i))
 					throw new IllegalArgumentException("subtensor bridge cannot change underlying index types");
-
-			if (dims[i] != axisSize(i))
-				throw new IllegalArgumentException("subtensor bridge cannot change underlying index types");
+			}
 		}
 		
 		return false;
@@ -290,7 +306,12 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 	@Override
 	public void init(long[] dims, IndexType[] indexTypes) {
 
-		if (alloc(dims, indexTypes)) {
+		alloc(dims, indexTypes);
+
+		if (dims.length == 0) {
+			setV(new IntegerIndex(0), zero);
+		}
+		else {
 			IntegerIndex idx = new IntegerIndex(dims.length);
 			SamplingIterator<IntegerIndex> iter = GridIterator.compute(dims);
 			while (iter.hasNext()) {
@@ -298,16 +319,10 @@ public class SubTensorBridge<U> implements TensorMember<U> {
 				setV(idx, zero);
 			}
 		}
-		else
-			throw new IllegalArgumentException("read only wrapper does not allow reallocation of data");
 	}
 
 	@Override
 	public long numElements() {
-		
-		if (rank() == 0)
-			return 0;
-				// TODO: is 0 a bug? most such things say 1.
 		
 		long count = 1;
 		
